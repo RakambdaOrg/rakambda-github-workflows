@@ -46,6 +46,11 @@ on:
         description: "Environment to use"
         required: false
         type: string
+      send-github-coverage:
+        description: "Whether to send the JaCoCo report to GitHub code coverage"
+        required: false
+        type: boolean
+        default: false
     secrets:
       codecov-token:
         description: "Token to upload reports on Codecov"
@@ -54,6 +59,8 @@ on:
 permissions:
   contents: read
   checks: write
+  code-quality: write
+  pull-requests: read
 
 jobs:
   build:
@@ -138,7 +145,7 @@ jobs:
         if: ${{ inputs.generate-jacoco && inputs.send-codecov }}
         with:
           token: ${{ secrets.codecov-token }}
-          files: build/test-results/test/*.xml
+          files: build/reports/jacoco/test/jacocoTestReport.xml
           flags: unittests
           name: codecov-github-actions
       # https://github.com/codecov/test-results-action/issues/72
@@ -150,6 +157,58 @@ jobs:
           files: build/reports/jacoco/test/jacocoTestReport.xml
           flags: unittests
           name: codecov-github-actions
+
+      - name: Convert JaCoCo report to Cobertura
+        if: ${{ always() && inputs.generate-jacoco && inputs.send-github-coverage }}
+        run: |
+          python3 - "build/reports/jacoco/test/jacocoTestReport.xml" "$RUNNER_TEMP/cobertura.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          src, dst = sys.argv[1:3]
+          root = ET.parse(src).getroot()
+          cov = ET.Element("coverage", version="1", timestamp="0")
+          packages = ET.SubElement(cov, "packages")
+          tot = [0, 0, 0, 0]  # lines valid/covered, branches valid/covered
+
+
+          def rate(c, v):
+              return str(c / v if v else 0)
+
+
+          for p in root.iter("package"):
+              pk = ET.SubElement(packages, "package", name=p.get("name").replace("/", "."))
+              classes = ET.SubElement(pk, "classes")
+              pt = [0, 0, 0, 0]
+              for sf in p.findall("sourcefile"):
+                  cl = ET.SubElement(classes, "class", name=sf.get("name"), filename=p.get("name") + "/" + sf.get("name"))
+                  ET.SubElement(cl, "methods")
+                  lines = ET.SubElement(cl, "lines")
+                  ct = [0, 0, 0, 0]
+                  for l in sf.findall("line"):
+                      ci, mb, cb = int(l.get("ci")), int(l.get("mb")), int(l.get("cb"))
+                      hit = ci > 0
+                      ln = ET.SubElement(lines, "line", number=l.get("nr"), hits="1" if hit else "0", branch="true" if mb + cb else "false")
+                      if mb + cb:
+                          ln.set("condition-coverage", f"{100 * cb // (mb + cb)}% ({cb}/{mb + cb})")
+                      ct[0] += 1; ct[1] += hit; ct[2] += mb + cb; ct[3] += cb
+                  cl.set("line-rate", rate(ct[1], ct[0])); cl.set("branch-rate", rate(ct[3], ct[2]))
+                  pt = [a + b for a, b in zip(pt, ct)]
+              pk.set("line-rate", rate(pt[1], pt[0])); pk.set("branch-rate", rate(pt[3], pt[2]))
+              tot = [a + b for a, b in zip(tot, pt)]
+          cov.set("line-rate", rate(tot[1], tot[0])); cov.set("branch-rate", rate(tot[3], tot[2]))
+          cov.set("lines-valid", str(tot[0])); cov.set("lines-covered", str(tot[1]))
+          cov.set("branches-valid", str(tot[2])); cov.set("branches-covered", str(tot[3]))
+          ET.ElementTree(cov).write(dst, xml_declaration=True, encoding="utf-8")
+          PY
+
+      - name: Publish coverage on GitHub
+        uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
+        if: ${{ always() && inputs.generate-jacoco && inputs.send-github-coverage }}
+        with:
+          file: ${{ runner.temp }}/cobertura.xml
+          language: Java
+          label: code-coverage/jacoco
 
       - name: Upload JUnit reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
