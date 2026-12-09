@@ -1,0 +1,142 @@
+name: Minecraft datapack publish
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Datapack version, e.g. 26.3.0-1"
+        required: true
+        type: string
+      game-versions:
+        description: "Comma separated Minecraft versions"
+        required: true
+        type: string
+      changelog:
+        description: "Changelog (markdown)"
+        required: true
+        type: string
+      name-prefix:
+        description: "Prefix of the release/file name, the version is appended"
+        required: true
+        type: string
+      datapack-directory:
+        description: "Directory of the datapack, zipped as-is"
+        required: false
+        type: string
+        default: "datapack"
+      modrinth-project-id:
+        required: true
+        type: string
+      modrinth-dependency-project-id:
+        description: "Modrinth project required by the datapack (optional)"
+        required: false
+        type: string
+        default: ""
+      curseforge-project-id:
+        required: true
+        type: string
+      curseforge-dependency-slug:
+        description: "CurseForge project slug required by the datapack (optional)"
+        required: false
+        type: string
+        default: ""
+      runs-on:
+        description: "Runner to use"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+      modrinth-environment:
+        description: "Environment of the Modrinth job"
+        required: false
+        type: string
+      curseforge-environment:
+        description: "Environment of the CurseForge job"
+        required: false
+        type: string
+    secrets:
+      modrinth-token:
+        required: true
+      curseforge-token:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  NAME: ${{ inputs.name-prefix }} ${{ inputs.version }}
+  ARTIFACT: minecraft-datapack
+
+jobs:
+  build:
+    name: Datapack - Build
+    runs-on: [ "${{ inputs.runs-on }}" ]
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Zip datapack
+        run: (cd "${{ inputs.datapack-directory }}" && zip -r "$RUNNER_TEMP/$NAME.zip" .)
+      - name: Upload datapack
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ${{ runner.temp }}/${{ env.NAME }}.zip
+          if-no-files-found: error
+
+  publish-modrinth:
+    name: Datapack - Publish - Modrinth
+    needs: build
+    runs-on: [ "${{ inputs.runs-on }}" ]
+    environment: ${{ inputs.modrinth-environment }}
+    steps:
+      - name: Download datapack
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+      - name: Publish
+        env:
+          MODRINTH_TOKEN: ${{ secrets.modrinth-token }}
+          VERSION: ${{ inputs.version }}
+          GAME_VERSIONS: ${{ inputs.game-versions }}
+          CHANGELOG: ${{ inputs.changelog }}
+          PROJECT_ID: ${{ inputs.modrinth-project-id }}
+          DEPENDENCY_ID: ${{ inputs.modrinth-dependency-project-id }}
+        run: |
+          data=$(jq -n --arg p "$PROJECT_ID" --arg v "$VERSION" --arg n "$NAME" --arg c "$CHANGELOG" --arg gv "$GAME_VERSIONS" --arg d "$DEPENDENCY_ID" '{
+            project_id: $p, version_number: $v, name: $n, changelog: $c,
+            game_versions: ($gv | split(",") | map(gsub(" "; ""))), loaders: ["datapack"],
+            version_type: "release", featured: false,
+            dependencies: (if $d == "" then [] else [{project_id: $d, dependency_type: "required"}] end),
+            file_parts: ["file"], primary_file: "file"}')
+          curl -sS --fail-with-body -X POST https://api.modrinth.com/v2/version \
+            -H "Authorization: $MODRINTH_TOKEN" -H "User-Agent: RakambdaOrg/rakambda-github-workflows minecraft-datapack-publish" \
+            -F "data=$data" -F "file=@$NAME.zip;type=application/zip"
+
+  publish-curseforge:
+    name: Datapack - Publish - CurseForge
+    needs: build
+    runs-on: [ "${{ inputs.runs-on }}" ]
+    environment: ${{ inputs.curseforge-environment }}
+    steps:
+      - name: Download datapack
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+      - name: Publish
+        env:
+          CF_TOKEN: ${{ secrets.curseforge-token }}
+          GAME_VERSIONS: ${{ inputs.game-versions }}
+          CHANGELOG: ${{ inputs.changelog }}
+          PROJECT_ID: ${{ inputs.curseforge-project-id }}
+          DEPENDENCY_SLUG: ${{ inputs.curseforge-dependency-slug }}
+        run: |
+          all=$(curl -sS --fail-with-body -H "X-Api-Token: $CF_TOKEN" https://minecraft.curseforge.com/api/game/versions)
+          ids=$(echo "$GAME_VERSIONS" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | while read -r v; do
+            id=$(echo "$all" | jq --arg v "$v" '[.[] | select(.name == $v)][0].id // empty')
+            [ -n "$id" ] || { echo "Unknown CurseForge game version $v" >&2; exit 1; }
+            echo "$id"
+          done | jq -s -c .)
+          meta=$(jq -n -c --arg n "$NAME" --arg c "$CHANGELOG" --argjson g "$ids" --arg d "$DEPENDENCY_SLUG" '{
+            changelog: $c, changelogType: "markdown", displayName: $n, gameVersions: $g, releaseType: "release",
+            relations: {projects: (if $d == "" then [] else [{slug: $d, type: "requiredDependency"}] end)}}')
+          curl -sS --fail-with-body -X POST "https://minecraft.curseforge.com/api/projects/$PROJECT_ID/upload-file" \
+            -H "X-Api-Token: $CF_TOKEN" -F "metadata=$meta" -F "file=@$NAME.zip;type=application/zip"
