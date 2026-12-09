@@ -118,6 +118,7 @@ jobs:
           jq -e .id response.json > /dev/null
           url="https://modrinth.com/project/$PROJECT_ID/version/$(jq -r .id response.json)"
           echo "::notice title=Published on Modrinth::$url"
+          echo "Published: $url"
           echo "Published [$NAME on Modrinth]($url)" >> "$GITHUB_STEP_SUMMARY"
 
   publish-curseforge:
@@ -154,4 +155,5 @@ jobs:
           jq -e .id response.json > /dev/null
           url="https://www.curseforge.com/minecraft/data-packs/$PROJECT_SLUG/files/$(jq -r .id response.json)"
           echo "::notice title=Published on CurseForge::$url"
+          echo "Published: $url"
           echo "Published [$NAME on CurseForge]($url)" >> "$GITHUB_STEP_SUMMARY"
