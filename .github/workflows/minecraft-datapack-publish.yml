@@ -111,10 +111,14 @@ jobs:
             version_type: "release", featured: false,
             dependencies: (if $d == "" then [] else [{project_id: $d, dependency_type: "required"}] end),
             file_parts: ["file"], primary_file: "file"}')
-          response=$(curl -sS --fail-with-body -X POST https://api.modrinth.com/v2/version \
+          curl -sS -o response.json -w "HTTP %{http_code}\n" -X POST https://api.modrinth.com/v2/version \
             -H "Authorization: $MODRINTH_TOKEN" -H "User-Agent: RakambdaOrg/rakambda-github-workflows minecraft-datapack-publish" \
-            -F "data=$data" -F "file=@$NAME.zip;type=application/zip")
-          echo "Published [$NAME on Modrinth](https://modrinth.com/project/$PROJECT_ID/version/$(echo "$response" | jq -r .id))" >> "$GITHUB_STEP_SUMMARY"
+            -F "data=$data" -F "file=@$NAME.zip;type=application/zip"
+          cat response.json; echo
+          jq -e .id response.json > /dev/null
+          url="https://modrinth.com/project/$PROJECT_ID/version/$(jq -r .id response.json)"
+          echo "::notice title=Published on Modrinth::$url"
+          echo "Published [$NAME on Modrinth]($url)" >> "$GITHUB_STEP_SUMMARY"
 
   publish-curseforge:
     name: Datapack - Publish - CurseForge
@@ -144,6 +148,10 @@ jobs:
           meta=$(jq -n -c --arg n "$NAME" --arg c "$CHANGELOG" --argjson g "$ids" --arg d "$DEPENDENCY_SLUG" '{
             changelog: $c, changelogType: "markdown", displayName: $n, gameVersions: $g, releaseType: "release",
             relations: {projects: (if $d == "" then [] else [{slug: $d, type: "requiredDependency"}] end)}}')
-          response=$(curl -sS --fail-with-body -X POST "https://minecraft.curseforge.com/api/projects/$PROJECT_ID/upload-file" \
-            -H "X-Api-Token: $CF_TOKEN" -F "metadata=$meta" -F "file=@$NAME.zip;type=application/zip")
-          echo "Published [$NAME on CurseForge](https://www.curseforge.com/minecraft/data-packs/$PROJECT_SLUG/files/$(echo "$response" | jq -r .id))" >> "$GITHUB_STEP_SUMMARY"
+          curl -sS -o response.json -w "HTTP %{http_code}\n" -X POST "https://minecraft.curseforge.com/api/projects/$PROJECT_ID/upload-file" \
+            -H "X-Api-Token: $CF_TOKEN" -F "metadata=$meta" -F "file=@$NAME.zip;type=application/zip"
+          cat response.json; echo
+          jq -e .id response.json > /dev/null
+          url="https://www.curseforge.com/minecraft/data-packs/$PROJECT_SLUG/files/$(jq -r .id response.json)"
+          echo "::notice title=Published on CurseForge::$url"
+          echo "Published [$NAME on CurseForge]($url)" >> "$GITHUB_STEP_SUMMARY"
