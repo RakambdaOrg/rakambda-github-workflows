@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      immutable-path:
+        description: "With build-command, folder inside repository-path whose file names contain a content hash. Files already on the server with the same size are not uploaded again"
+        required: false
+        type: string
+        default: ""
       node-version:
         description: "Node version used by build-command"
         required: false
@@ -94,6 +99,7 @@ jobs:
           FTP_HOST: ${{ secrets.ftp-host }}
           FTP_USER: ${{ secrets.ftp-user }}
           LFTP_PASSWORD: ${{ secrets.ftp-password }}
+          IMMUTABLE_PATH: ${{ inputs.immutable-path }}
         run: |
           # An empty source would delete the whole remote folder.
           if [ -z "$(ls -A "$SOURCE_PATH")" ]
@@ -101,8 +107,21 @@ jobs:
             echo "Nothing to publish in $SOURCE_PATH"
             exit 1
           fi
+          mirror="mirror --reverse --exclude-glob .ht* --verbose"
+          if [ -n "$IMMUTABLE_PATH" ]
+          then
+            # Hashed names: same name and size means same content. New ones go up before the pages
+            # that use them, old ones are removed after.
+            hashed="$mirror --ignore-time $SOURCE_PATH/$IMMUTABLE_PATH $REMOTE_PATH/$IMMUTABLE_PATH"
+            commands="mkdir -p -f $REMOTE_PATH/$IMMUTABLE_PATH
+          $hashed
+          $mirror --transfer-all --delete --exclude ^$IMMUTABLE_PATH/ $SOURCE_PATH $REMOTE_PATH
+          $hashed --delete"
+          else
+            commands="$mirror --transfer-all --delete $SOURCE_PATH $REMOTE_PATH"
+          fi
           lftp <<EOF
           set cmd:fail-exit yes
           open --user "$FTP_USER" --env-password "$FTP_HOST"
-          mirror --reverse --transfer-all --delete --exclude-glob .ht* --verbose "$SOURCE_PATH" "$REMOTE_PATH"
+          $commands
           EOF
