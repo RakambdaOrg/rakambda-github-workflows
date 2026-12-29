@@ -8,9 +8,19 @@ on:
         required: true
         type: string
       repository-path:
-        description: "Path in the repository to sync"
+        description: "Path in the repository to sync. With build-command, the folder the build writes to"
         required: true
         type: string
+      build-command:
+        description: "Command building the files to publish. When set, repository-path is mirrored with lftp, deleting remote files that are not in it (.ht* files are kept)"
+        required: false
+        type: string
+        default: ""
+      node-version:
+        description: "Node version used by build-command"
+        required: false
+        type: string
+        default: "24"
       runs-on:
         description: "Runner to use"
         required: false
@@ -45,12 +55,14 @@ jobs:
         with:
           fetch-depth: 20
       - name: Set up Git-FTP
+        if: ${{ inputs.build-command == '' }}
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -fsSL https://raw.githubusercontent.com/git-ftp/git-ftp/master/git-ftp -o "$HOME/.local/bin/git-ftp"
           chmod 755 "$HOME/.local/bin/git-ftp"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Deploy on FTP
+        if: ${{ inputs.build-command == '' }}
         run: |
           set +e
           git ftp push -v --remote-root "${{ inputs.remote-path }}" --syncroot "${{ inputs.repository-path }}" --user "${{ secrets.ftp-user }}" --passwd "${{ secrets.ftp-password }}" "${{ secrets.ftp-host }}"
@@ -59,3 +71,38 @@ jobs:
             echo "Failed to get previous manifest, trying to init instead"
             git ftp init -v --remote-root "${{ inputs.remote-path }}" --syncroot "${{ inputs.repository-path }}" --user "${{ secrets.ftp-user }}" --passwd "${{ secrets.ftp-password }}" "${{ secrets.ftp-host }}"
           fi
+
+      # Built files are not committed, so git-ftp cannot send them.
+      - name: Use Node.js ${{ inputs.node-version }}
+        if: ${{ inputs.build-command != '' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Build
+        if: ${{ inputs.build-command != '' }}
+        run: ${{ inputs.build-command }}
+      - name: Set up lftp
+        if: ${{ inputs.build-command != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lftp
+      - name: Mirror build output on FTP
+        if: ${{ inputs.build-command != '' }}
+        env:
+          SOURCE_PATH: ${{ inputs.repository-path }}
+          REMOTE_PATH: ${{ inputs.remote-path }}
+          FTP_HOST: ${{ secrets.ftp-host }}
+          FTP_USER: ${{ secrets.ftp-user }}
+          LFTP_PASSWORD: ${{ secrets.ftp-password }}
+        run: |
+          # An empty source would delete the whole remote folder.
+          if [ -z "$(ls -A "$SOURCE_PATH")" ]
+          then
+            echo "Nothing to publish in $SOURCE_PATH"
+            exit 1
+          fi
+          lftp <<EOF
+          set cmd:fail-exit yes
+          open --user "$FTP_USER" --env-password "$FTP_HOST"
+          mirror --reverse --transfer-all --delete --exclude-glob .ht* --verbose "$SOURCE_PATH" "$REMOTE_PATH"
+          EOF
